@@ -6,7 +6,7 @@ Two different FPGA boards each run a small RISC-V computer. One asks the other f
 
 ![A transfer on a clean link](docs/media/transfer_clean.gif) ![A transfer with the link capped at 6,000 bytes per second](docs/media/transfer_6000.gif)
 
-The animations replay real sessions recorded on the boards. The iCEBreaker is the client and fetches the Cu's test card. The strip under the picture shows the quality level the controller chose for each tile, from green (lossless) to red (coarsest). All images in this repository are pixel reconstructions from logged data and the reference codec. None is a camera photo.
+The animations replay real sessions recorded on the boards. The iCEBreaker is the client and fetches the photograph stored in the Cu's SPI flash. The strip under the picture shows the quality level the controller chose for each tile, from green (lossless) to red (coarsest). All images in this repository are pixel reconstructions from logged data and the reference codec. None is a camera photo.
 
 ## The system
 
@@ -46,17 +46,22 @@ Before each tile the client divides the time left by the tiles left, predicts ho
 
 ![PSNR against link cap](docs/media/psnr_vs_cap.png)
 
-| Link cap | Adaptive | Fixed level 0 | Fixed level 2 | Fixed level 4 |
-| --- | --- | --- | --- | --- |
-| none | 64 tiles, 42.1 dB | 64, lossless | 64, 39.2 dB | 64, 28.1 dB |
-| 12,000 B/s | 64, 39.1 dB | 64, lossless | 64, 39.2 dB | 64, 28.1 dB |
-| 8,000 B/s | 64, 36.0 dB | 62, 23.2 dB | 64, 39.2 dB | 64, 28.1 dB |
-| 6,000 B/s | 64, 31.8 dB | 54, 16.2 dB | 64, 39.2 dB | 64, 28.1 dB |
-| 4,000 B/s | 64, 28.3 dB | 42, 13.1 dB | 55, 16.5 dB | 64, 28.1 dB |
+| Link cap | Direction | Adaptive | Fixed level 0 | Fixed level 2 | Fixed level 4 |
+| --- | --- | --- | --- | --- | --- |
+| none | Cu fetches | 64 tiles, 50.7 dB | 64, lossless | 64, 40.2 dB | 64, 25.2 dB |
+| none | iCEBreaker fetches | 64, 38.2 dB | 64, lossless | 64, 38.7 dB | 64, 28.5 dB |
+| 12,000 B/s | Cu fetches | 64, 30.1 dB | 64, lossless | 64, 40.2 dB | 64, 25.2 dB |
+| 12,000 B/s | iCEBreaker fetches | 64, 35.7 dB | 64, lossless | 64, 38.7 dB | 64, 28.5 dB |
+| 8,000 B/s | Cu fetches | 64, 29.1 dB | 64, lossless | 64, 40.2 dB | 64, 25.2 dB |
+| 8,000 B/s | iCEBreaker fetches | 64, 33.9 dB | 59, 30.9 dB | 64, 38.7 dB | 64, 28.5 dB |
+| 6,000 B/s | Cu fetches | 64, 27.9 dB | 58, 26.9 dB | 64, 40.2 dB | 64, 25.2 dB |
+| 6,000 B/s | iCEBreaker fetches | 64, 31.3 dB | 51, 25.3 dB | 64, 38.7 dB | 64, 28.5 dB |
+| 4,000 B/s | Cu fetches | 64, 25.9 dB | 46, 18.9 dB | 28, 14.3 dB | 64, 25.2 dB |
+| 4,000 B/s | iCEBreaker fetches | 64, 28.9 dB | 39, 23.3 dB | 55, 28.8 dB | 64, 28.5 dB |
 
-These are measurements on the two boards with a 4 second deadline and the Cu fetching a 128 by 128 photograph from the iCEBreaker. Each cell is tiles shown out of 64, then PSNR, with missing tiles scored as gray. The controller always delivers the full image where a fixed high level loses tiles. It does not yet match the best fixed level when the link is easy, which is the open tuning problem.
+These are measurements on the two boards with a 4 second deadline. The Cu fetches the camera image from the iCEBreaker, and the iCEBreaker fetches the Chelsea image from the Cu. Each cell is tiles shown out of 64, then PSNR, with missing tiles scored as gray. The chart above shows the Cu fetching. The controller delivered the full image in every one of these runs, where fixed levels lose tiles on the tighter links. It does not yet match the best fixed level on easier links, which is the open tuning problem.
 
-In a run of 60 images with the link changing every four images and the two boards swapping roles, all 3,840 tiles arrived before the deadline and every decoded tile matched the host reference. With 20% of frames dropped and a 6 second deadline, both directions still delivered every tile.
+In a run of 60 images with the link changing every four images and the two boards swapping roles, all 3,840 tiles arrived before the deadline. Across the 115 sessions of this measurement set the boards decoded 7,255 tiles and every one matched the host reference. With 20% of frames dropped and a 6 second deadline, both directions still delivered every tile.
 
 ## Where the time goes
 
@@ -65,7 +70,7 @@ In a run of 60 images with the link changing every four images and the two board
 | Cu, served by the 12 MHz iCEBreaker | 23 to 31 ms | 0.3 to 5 ms | 10 to 14 ms |
 | iCEBreaker, served by the 25 MHz Cu | 13 to 17 ms | 0.2 to 3 ms | 20 to 28 ms |
 
-The processors are the bottleneck, not the link. A full image takes about 2.5 seconds.
+The processors are the bottleneck, not the link. A full image takes 2.1 to 2.8 seconds.
 
 ## HDMI output
 
@@ -88,7 +93,7 @@ python3 sim/run_sim.py       # both SoCs in Verilator with the real firmware
 python3 host/stage7.py       # sweeps and long run on the boards
 ```
 
-The test photographs are not included. Supply your own as raw 128 by 128 eight bit grayscale files named `images/photo1.gray` to `images/photo3.gray`. Board serial numbers and tty paths are set in `flash.sh` and `host/boards.py`.
+The test images in `images/` are CC0 samples from scikit-image, listed with their sources in `images/SOURCES.md`. The Cu's image is written to its flash at 1 MB with `host/make_flash_img.py` and openFPGALoader. Board serial numbers and tty paths are set in `flash.sh` and `host/boards.py`.
 
 ## Layout
 
@@ -98,6 +103,7 @@ The test photographs are not included. Supply your own as raw 128 by 128 eight b
 | `rtl/`, `boards/` | shared SoC and the two board top levels |
 | `host/` | relay, link emulator and experiment scripts |
 | `sim/` | system testbench and video testbench |
+| `images/` | the three test images and their sources |
 | `logs/` | measured results as JSON lines |
 | `docs/` | script that renders the images above, and the images |
 

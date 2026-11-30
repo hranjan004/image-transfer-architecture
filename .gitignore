@@ -1,6 +1,6 @@
 build/
 backups/
-images/
+images/old/
 logs/*frames*
 logs/*console*
 logs/*.txt
@@ -13,3 +13,6 @@ logs/stage7_rev4_*
 __pycache__/
 .DS_Store
 logs/*.log
+logs/stage3_*
+logs/stage4_*
+logs/stage6_*

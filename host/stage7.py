@@ -4,7 +4,7 @@ r, lat = open_boards(log=str(ROOT / 'logs' / 'stage7_frames.jsonl'))
 out = open(ROOT / 'logs' / 'stage7_results.jsonl', 'w')
 p1 = open(ROOT / 'images' / 'photo1.gray', 'rb').read(); p2 = open(ROOT / 'images' / 'photo2.gray', 'rb').read()
 r.upload(1, p1); print(r.ping(0)); print(r.ping(1), flush=True)
-DIR = (('Cu <- iCEBreaker photo1', 0, p1), ('iCEBreaker <- Cu photo2', 1, p2))
+DIR = (('Cu <- iCEBreaker camera', 0, p1), ('iCEBreaker <- Cu chelsea', 1, p2))
 def run(tag, client, mode, dl, ref, rate=0, drop=0.0):
     r.rate, r.drop = rate, drop
     try: res, shown, _ = r.session(client, 200, mode, 64, dl, ref)

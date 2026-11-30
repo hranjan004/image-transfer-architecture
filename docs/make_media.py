@@ -15,7 +15,8 @@ def tile_of(img, n):
 def enc(pix, level):
     out = ctypes.create_string_buffer(300); rec = ctypes.create_string_buffer(256); sse = ctypes.c_uint32()
     n = lib.tile_encode(pix, level, out, rec, ctypes.byref(sse)); return n, rec.raw, sse.value
-img = card(3)
+IMGS = {n: open(ROOT / 'images' / f'{n}.gray', 'rb').read() for n in ('photo1', 'photo2')}
+img = IMGS['photo1']
 # 1. quality ladder
 W = Image.new('RGB', (5 * 272 + 16, 340), BG); d = ImageDraw.Draw(W)
 for L in range(5):
@@ -30,10 +31,10 @@ W.save(OUT / 'quality_ladder.png')
 # 2. transfer animations from real sessions
 sess = json.load(open(OUT / 'sessions.json'))
 def anim(s, path):
-    frames = []; cur = Image.new('L', (128, 128), 40); tiles = s['tiles']; res = s['res']
+    frames = []; cur = Image.new('L', (128, 128), 40); tiles = s['tiles']; res = s['res']; img = IMGS[s['img']]
     def frame(i, t):
         f = Image.new('RGB', (384, 384 + 76), BG); f.paste(cur.resize((384, 384), Image.NEAREST).convert('RGB'), (0, 0)); dd = ImageDraw.Draw(f)
-        dd.text((8, 390), s['name'], fill=FG, font=font(16))
+        dd.text((8, 390), s['name'], fill=FG, font=font(15))
         dd.text((8, 412), f"tile {i + 1} of 64, level {t['level']}, {t['dt_us'] / 1000:.0f} ms" if t else f"{res['shown_tiles']} of 64 tiles, PSNR {res['psnr_db']:.1f} dB, {res['summary']['total_us'] / 1000:.0f} ms", fill=DIM, font=font(14))
         for k, tt in enumerate(tiles[:i + 1]): dd.rectangle((8 + k * 5.75, 438, 8 + k * 5.75 + 4, 452), fill=LEVEL[tt['level']])
         return f
@@ -46,11 +47,7 @@ def anim(s, path):
 for s, name in zip(sess, ('transfer_clean.gif', 'transfer_6000.gif', 'transfer_4000.gif', 'transfer_loss10.gif')): anim(s, OUT / name)
 # 3. the HDMI frame as the video logic produces it (4 bit ordered dither, 3x scale, 640x480)
 bay = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-tiles = sess[0]['tiles']; fb = bytearray(16384)
-for t in tiles:
-    _, rec, _ = enc(tile_of(img, t['tile']), t['level'])
-    for y in range(16):
-        o = ((t['tile'] >> 3) * 16 + y) * 128 + (t['tile'] & 7) * 16; fb[o:o + 16] = rec[y * 16:y * 16 + 16]
+fb = IMGS['photo2']                                          # the lossless image the iCEBreaker decoded from the Cu
 H = Image.new('RGB', (640, 480), (0, 17, 51)); px = H.load()
 for y in range(48, 432):
     for x in range(128, 512):
