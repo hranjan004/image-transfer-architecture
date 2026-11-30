@@ -1,0 +1,15 @@
+build/
+backups/
+images/
+logs/*frames*
+logs/*console*
+logs/*.txt
+logs/*.pgm
+logs/native_*
+logs/v*_done
+logs/stage4_sweeps_*
+logs/stage4_long_*
+logs/stage7_rev4_*
+__pycache__/
+.DS_Store
+logs/*.log

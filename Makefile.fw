@@ -1,0 +1,10 @@
+ESP := $(lastword $(sort $(wildcard $(HOME)/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin)))
+CC := $(ESP)/riscv32-esp-elf-gcc
+OBJCOPY := $(ESP)/riscv32-esp-elf-objcopy
+SIZE := $(ESP)/riscv32-esp-elf-size
+CFLAGS := -march=rv32ic_zicsr -mabi=ilp32 -Os -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns -ffunction-sections -fdata-sections -Wall -Wextra -nostdlib -Wl,--gc-sections -Wl,-T,fw/link.ld -Wl,-Map,build/fw.map
+build/fw.hex: fw/start.S fw/node.c fw/codec.c fw/hal_rv32.c fw/hal.h fw/codec.h fw/link.ld
+	$(CC) $(CFLAGS) fw/start.S fw/node.c fw/codec.c fw/hal_rv32.c -lgcc -o build/fw.elf
+	$(OBJCOPY) -O binary build/fw.elf build/fw.bin
+	$(SIZE) build/fw.elf
+	python3 -c "d=open('build/fw.bin','rb').read(); d+=bytes(-len(d)%4); w=[int.from_bytes(d[i:i+4],'little') for i in range(0,len(d),4)]; w+=[0]*(3072-len(w)); open('build/fw.hex','w').write(''.join('%08x\n'%x for x in w)); print('firmware bytes',len(d),'of 12288')"
