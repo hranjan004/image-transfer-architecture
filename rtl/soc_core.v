@@ -16,7 +16,7 @@ module soc_core #(
   input clk, input resetn, output trap,
   input uart_rx, output uart_tx,
   output reg [7:0] led,
-  output reg fb_req, output reg [13:0] fb_addr, output reg [7:0] fb_data, input fb_ack,
+  output reg fb_req, output reg [13:0] fb_addr, output reg [11:0] fb_data, output reg fb_sel, input fb_ack,
   output reg spi_sck, output reg spi_cs_n, output reg spi_mosi, input spi_miso      // SPI flash master (mode 0, SCK = clk/2)
 );
   wire mem_valid, mem_instr;
@@ -54,10 +54,16 @@ module soc_core #(
 
   // ---- optional external RAM (image store on the iCEBreaker) ----
   wire [31:0] ext_q;
+  reg edge_start; wire edge_busy, edge_rd_en, edge_wr_valid, edge_wr_ready; wire [13:0] edge_rd_addr, edge_wr_addr; wire [11:0] edge_wr_rgb; wire [31:0] edge_sum;
   generate if (USE_SPRAM) begin : ext
-    spram16k32 ram_ext(.clk(clk), .en(strobe && sel_ext), .addr(mem_addr[15:2]), .wdata(mem_wdata), .wstrb(mem_wstrb), .rdata(ext_q));
+    // the HSV edge stage borrows the RAM port while it runs; the firmware waits for it
+    spram16k32 ram_ext(.clk(clk), .en(edge_busy ? edge_rd_en : strobe && sel_ext), .addr(edge_busy ? edge_rd_addr : mem_addr[15:2]),
+      .wdata(mem_wdata), .wstrb(edge_busy ? 4'd0 : mem_wstrb), .rdata(ext_q));
+    edge_hsv edges(.clk(clk), .resetn(resetn), .start(edge_start), .busy(edge_busy), .rd_en(edge_rd_en), .rd_addr(edge_rd_addr), .rd_data(ext_q),
+      .wr_valid(edge_wr_valid), .wr_addr(edge_wr_addr), .wr_rgb(edge_wr_rgb), .wr_ready(edge_wr_ready), .checksum(edge_sum));
   end else begin : noext
-    assign ext_q = 32'd0;
+    assign ext_q = 32'd0; assign edge_busy = 1'b0; assign edge_rd_en = 1'b0; assign edge_rd_addr = 14'd0;
+    assign edge_wr_valid = 1'b0; assign edge_wr_addr = 14'd0; assign edge_wr_rgb = 12'd0; assign edge_sum = 32'd0;
   end endgenerate
 
   // ---- UART ----
@@ -123,23 +129,27 @@ module soc_core #(
   //  1 UART status R {overruns[15:8], tx_ready[1], rx_avail[0]}
   //  2 timer, microseconds                  3 CRC: W byte, R result      4 CRC init (W)
   //  5 board id   6 RAM bytes   7 clock Hz  8 LEDs   9 framebuffer write {addr[21:8], pixel[7:0]}
+  // 14 HSV edge stage: W start, R busy    15 checksum of the last edge image
   // 10 external RAM bytes       11 framebuffer busy      12 SPI byte: W send, R {busy[8], received[7:0]}   13 SPI chip select (W)
   reg [1:0] fb_ack_s;
   wire fb_busy = fb_req ^ fb_ack_s[1];
+  assign edge_wr_ready = edge_wr_valid && !fb_busy;
   reg [31:0] io_q;
   always @(posedge clk) begin
-    tx_start <= 0;
+    tx_start <= 0; edge_start <= 0;
     fb_ack_s <= {fb_ack_s[0], fb_ack};
-    if (!resetn) begin led <= 0; crc <= 32'hffffffff; fb_req <= 0; fb_addr <= 0; fb_data <= 0; tx_byte <= 0; end
+    if (!resetn) begin led <= 0; crc <= 32'hffffffff; fb_req <= 0; fb_addr <= 0; fb_data <= 0; fb_sel <= 0; tx_byte <= 0; end
     else begin
       if (io_wr) case (reg_i)
         6'd0: begin tx_byte <= mem_wdata[7:0]; tx_start <= 1; end
         6'd3: crc <= crc_byte(crc, mem_wdata[7:0]);
         6'd4: crc <= 32'hffffffff;
         6'd8: led <= mem_wdata[7:0];
-        6'd9: begin fb_addr <= mem_wdata[21:8]; fb_data <= mem_wdata[7:0]; fb_req <= ~fb_req; end
+        6'd9: begin fb_addr <= mem_wdata[21:8]; fb_data <= {4'd0, mem_wdata[7:0]}; fb_sel <= 0; fb_req <= ~fb_req; end
+        6'd14: edge_start <= 1;
         default: ;
       endcase
+      if (edge_wr_ready) begin fb_addr <= edge_wr_addr; fb_data <= edge_wr_rgb; fb_sel <= 1; fb_req <= ~fb_req; end   // colour pixel from the edge stage
     end
     if (io_rd) case (reg_i)
       6'd0: io_q <= {23'd0, rx_avail, rx_dout};
@@ -152,6 +162,8 @@ module soc_core #(
       6'd10: io_q <= USE_SPRAM ? 32'd65536 : 32'd0;
       6'd11: io_q <= {31'd0, fb_busy};
       6'd12: io_q <= {23'd0, spi_busy, spi_sh};
+      6'd14: io_q <= {31'd0, edge_busy || edge_start};
+      6'd15: io_q <= edge_sum;
       default: io_q <= 32'd0;
     endcase
   end
@@ -198,7 +210,8 @@ endmodule
 // 16K x 32 single port RAM from two SB_SPRAM256KA blocks (behavioural model under SIM).
 module spram16k32(input clk, input en, input [13:0] addr, input [31:0] wdata, input [3:0] wstrb, output [31:0] rdata);
 `ifdef SIM
-  reg [31:0] m [0:16383]; reg [31:0] q; integer b;
+  reg [31:0] m [0:16383]; reg [31:0] q; integer b, i0;
+  initial for (i0 = 0; i0 < 16384; i0 = i0 + 1) m[i0] = 0;
   always @(posedge clk) if (en) begin
     q <= m[addr];
     for (b = 0; b < 4; b = b + 1) if (wstrb[b]) m[addr][8*b +: 8] <= wdata[8*b +: 8];

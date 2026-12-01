@@ -14,6 +14,8 @@ uint8_t *hal_img_store(void);       // 16384 byte image store, or 0 when the boa
 int hal_flash_tile(uint32_t n, uint8_t *pix);    // tile n of the image in SPI flash, 1 if present (pix may be 0 to probe)
 void hal_fb_tile(int idx, const uint8_t *pix);   // show a decoded tile (no-op without a display)
 void hal_fb_px(uint32_t addr, uint8_t v);       // one framebuffer pixel, addr = y * 128 + x
+void hal_edges(void);                            // run the hardware HSV edge stage over the displayed image and wait
+uint32_t hal_edge_sum(void);                     // checksum of the edge image it produced
 void hal_led(int v);
 uint32_t hal_overruns(void);
 #endif

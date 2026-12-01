@@ -13,7 +13,7 @@ The animations replay real sessions recorded on the boards. The iCEBreaker is th
 | Machine | Hardware | Role |
 | --- | --- | --- |
 | Alchitry Cu V2 | iCE40 HX8K, CPU at 25 MHz | HTTP server and client. Keeps its image in SPI flash and reads one tile per request |
-| iCEBreaker V1.1a | iCE40 UP5K, CPU at 12 MHz, DVI Pmod | HTTP server and client. Keeps its image in SPRAM and shows decoded tiles on HDMI |
+| iCEBreaker V1.1a | iCE40 UP5K, CPU at 12 MHz, DVI Pmod | HTTP server and client. Keeps its image in SPRAM, shows decoded tiles on HDMI and colours their edges in hardware |
 | Host | Python relay between the two USB serial ports | Forwards frames, emulates loss, delay and bandwidth caps, recomputes every tile |
 
 One RTL tree and one firmware binary serve both boards. The same C source also builds natively on the host, which is how the design is tested before it reaches hardware.
@@ -24,15 +24,17 @@ One RTL tree and one firmware binary serve both boards. The same C source also b
 | HTTP/1.1 subset | `fw/node.c` | one tile per GET, with the tile's error and CRC in the response headers |
 | Tile codec | `fw/codec.c` | three level integer Haar transform, shift quantiser, Rice coding, no multiplies |
 | Reliable link | `fw/node.c` | COBS frames, CRC-32, Go-Back-N with a window of four |
+| HSV edge stage | `rtl/edge_hsv.v` | Sobel, edge direction to hue and edge strength to brightness, on the iCEBreaker |
 | UART, FIFO, CRC, timer, SPI | `rtl/soc_core.v` | hardware that moves and timestamps bytes |
 | CPU | `rtl/picorv32.v` | PicoRV32, RV32IC, no multiplier |
 
 | Resource | Alchitry Cu V2 | iCEBreaker |
 | --- | --- | --- |
-| Logic cells | 2,683 of 7,680 | 2,891 of 5,280 |
+| Logic cells | 2,681 of 7,680 | 3,617 of 5,280 |
 | Block RAM | 29 of 32 | 29 of 30 |
-| Timing limit reported by nextpnr | 55 MHz | 20 MHz |
-| Firmware | 8,784 bytes in a 12,288 byte RAM | same binary |
+| SPRAM | none | 4 of 4 |
+| Timing limit reported by nextpnr | 54 MHz | 16 MHz |
+| Firmware | 8,884 bytes in a 12,288 byte RAM | same binary |
 
 ## The codec
 
@@ -76,7 +78,30 @@ The processors are the bottleneck, not the link. A full image takes 2.1 to 2.8 s
 
 ![The iCEBreaker's HDMI frame](docs/media/hdmi_frame.png)
 
-The iCEBreaker draws each tile into a 128 by 128 framebuffer as it decodes it. The video logic scales it three times and dithers the eight bit samples to the four bits per colour of the DVI Pmod.
+The iCEBreaker draws each tile into a 128 by 128 framebuffer as it decodes it. The video logic shows two windows at twice the size. The left one is the decoded image, with its eight bit samples dithered to the four bits per colour of the DVI Pmod. The right one is the edge image described next.
+
+## HSV edge stage
+
+![The edge stage on the three sample images](docs/media/hue_gallery.png)
+
+When an image has arrived, a hardware block on the iCEBreaker runs a 3 by 3 Sobel filter over it and writes one colour pixel per position into a second framebuffer. The hue is the direction of the gradient, atan2(Gy, Gx). The value is the gradient magnitude passed through a sigmoid lookup table, which acts as a soft threshold. The saturation is always full. Flat areas therefore stay black and every edge takes a colour that tells which way it faces.
+
+| Part | How it is built |
+| --- | --- |
+| Gradients | nine reads per pixel from the image copy in SPRAM, with the border pixels replicated |
+| Hue | the octant is found from the signs and from which of the two gradients is larger, then seven comparisons of 8 times the smaller against multiples of the larger pick the angle. The result has 96 steps of 3.75 degrees |
+| Value | 64 entry sigmoid table indexed by the sum of the two absolute gradients |
+| Colour | HSV to 12 bit RGB by sector, with two register stages so the arithmetic stays off the critical path |
+
+The approximation is within 4.71 degrees of the exact arctangent and 1.69 degrees on average. The block uses no multiplier blocks and no block RAM, and together with the second video window it adds about 730 logic cells and the fourth SPRAM for the colour framebuffer.
+
+`host/edge_model.py` is a bit exact model of the logic. In simulation every colour pixel is compared with it. On the boards the logic keeps a checksum of the edge image, the firmware reports it, and the host compares it with the model run on the same decoded image. All 18 runs matched, three images at five fixed levels and the adaptive mode.
+
+![The camera image and its edges at the five quality levels](docs/media/hue_levels.png)
+
+The edge image is also a sensitive view of what compression costs. On the camera image the share of coloured pixels falls from 46 percent at the lossless level to 38 percent at the coarsest one, as the fine texture is quantised away and only the strong outlines remain.
+
+![The HDMI frame for each image and level](docs/media/hue_stage.gif)
 
 More transfers: [4,000 B/s cap](docs/media/transfer_4000.gif) and [10% frame loss](docs/media/transfer_loss10.gif).
 
@@ -91,6 +116,7 @@ python3 sim/run_sim.py       # both SoCs in Verilator with the real firmware
 ./build_bits.sh              # both bitstreams
 ./flash.sh                   # program and verify both boards
 python3 host/stage7.py       # sweeps and long run on the boards
+host/stage8_all.sh           # edge stage check on the boards with each sample image
 ```
 
 The test images in `images/` are CC0 samples from scikit-image, listed with their sources in `images/SOURCES.md`. The Cu's image is written to its flash at 1 MB with `host/make_flash_img.py` and openFPGALoader. Board serial numbers and tty paths are set in `flash.sh` and `host/boards.py`.
@@ -109,7 +135,7 @@ The test images in `images/` are CC0 samples from scikit-image, listed with thei
 
 ## Next steps
 
-The controller should carry its fitted time model from one image to the next so that it reaches the lossless level quickly on an easy link. The Haar transform should move into logic on both boards, which have spare cells and where the CPUs are the bottleneck. The Alchitry Io board on the Cu is not used yet and could show live status.
+The controller should carry its fitted time model from one image to the next so that it reaches the lossless level quickly on an easy link. The Haar transform should move into logic on both boards, which have spare cells and where the CPUs are the bottleneck. The edge stage could run on the Cu as well and return its result over the link. The Alchitry Io board on the Cu is not used yet and could show live status.
 
 ## Third party
 

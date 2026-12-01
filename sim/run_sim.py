@@ -36,7 +36,8 @@ def run(name, client, img_id, mode, ntiles, ref_img, upload, ms):
     print(f'   frames with valid hardware CRC-32: cu {len(fc)} ice {len(fi)}; bad frames cu {bad_c} ice {bad_i}; upload acks {sum(1 for a in acks if a[3][:2] == b"U" + bytes([1]))}; hello "{hello[0].strip() if hello else None}"')
     if summ: print(f'   summary done={summ[0][0]} missed={summ[0][1]} crc_bad={summ[0][2]} fail={summ[0][3]} retx={summ[0][4]} total_us={summ[0][5]} a_us={summ[0][7]} board={summ[0][8]}')
     if client == 'ice':
-        fb = [tuple(map(int, l.split())) for l in open('build/sim_fb.txt')]
+        allfb = [tuple(map(int, l.split())) for l in open('build/sim_fb.txt')]
+        fb = [(a, d) for s_, a, d in allfb if s_ == 0]; col = {a: d for s_, a, d in allfb if s_ == 1}
         img = {}
         for a, d in fb: img[a] = d
         exp = {}
@@ -46,13 +47,19 @@ def run(name, client, img_id, mode, ntiles, ref_img, upload, ms):
                 for x in range(16): exp[((n >> 3) * 16 + y) * 128 + (n & 7) * 16 + x] = rec[y * 16 + x]
         fbok = img == exp
         print(f'   framebuffer writes {len(fb)}, contents match decoded tiles: {fbok}'); ok &= fbok
+        from edge_model import edge_rgb
+        copy = bytearray(16384)
+        for a, d in exp.items(): copy[a] = d
+        want = edge_rgb(bytes(copy)); edok = len(col) == 16384 and all(col.get(a) == want[a] for a in range(16384))
+        print(f'   HSV edge stage wrote {len(col)} colour pixels, all match the reference model: {edok}'); ok &= edok
     print('   RESULT', 'PASS' if ok else 'FAIL'); return ok
 photo = open(ROOT / 'images' / 'photo1.gray', 'rb').read()
+subprocess.run('verilator --binary --timing -j 4 -O2 -DSIM -Wno-fatal -Wno-lint -Wno-style --top-module tb --Mdir build/obj_sim sim/tb.sv rtl/soc_core.v rtl/edge_hsv.v rtl/picorv32.v > build/verilator.log 2>&1', shell=True, check=True)
 subprocess.run([sys.executable, 'host/make_flash_img.py', 'images/photo2.gray', 'build/cu_flash_img.bin'], check=True)
 open('build/flash_img.hex', 'w').write(''.join('%02x\n' % b for b in open('build/cu_flash_img.bin', 'rb').read()))
 a = run('cu client, iCEBreaker serves uploaded photo, adaptive', 'cu', 200, 0, 4, photo, photo[:2048], 330)
-b = run('iCEBreaker client, Cu serves synthetic card, fixed L1', 'ice', 3, 2, 4, synth_image(3), b'', 200)
-c = run('iCEBreaker client, Cu serves synthetic card, lossless', 'ice', 5, 1, 3, synth_image(5), b'', 160)
+b = run('iCEBreaker client, Cu serves synthetic card, fixed L1', 'ice', 3, 2, 4, synth_image(3), b'', 330)
+c = run('iCEBreaker client, Cu serves synthetic card, lossless', 'ice', 5, 1, 3, synth_image(5), b'', 300)
 photo2 = open(ROOT / 'images' / 'photo2.gray', 'rb').read()
-d = run('iCEBreaker client, Cu serves photo2 from its SPI flash model, fixed L1', 'ice', 200, 2, 4, photo2, b'', 220)
+d = run('iCEBreaker client, Cu serves photo2 from its SPI flash model, fixed L1', 'ice', 200, 2, 4, photo2, b'', 340)
 sys.exit(0 if a and b and c and d else 1)

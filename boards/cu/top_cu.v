@@ -14,7 +14,7 @@ module top_cu(input clk, input rst_n, input usb_rx, output usb_tx, output [7:0] 
   wire trap; wire [7:0] l; wire fb_req;
   soc_core #(.BOARD_ID(1), .CLK_HZ(25000000), .UART_DIV(25), .US_DIV(25), .USE_SPRAM(0)) soc(
     .clk(cpu_clk), .resetn(resetn), .trap(trap), .uart_rx(usb_rx), .uart_tx(usb_tx), .led(l),
-    .fb_req(fb_req), .fb_addr(), .fb_data(), .fb_ack(fb_req),
+    .fb_req(fb_req), .fb_addr(), .fb_data(), .fb_sel(), .fb_ack(fb_req),
     .spi_sck(flash_sck), .spi_cs_n(flash_cs_n), .spi_mosi(flash_mosi), .spi_miso(flash_miso));
   assign led = trap ? 8'hff : l;
 endmodule

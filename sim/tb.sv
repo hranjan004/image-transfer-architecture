@@ -8,20 +8,20 @@ module tb;
   always #41.667 clk_ice = ~clk_ice;
   wire cu_tx, ice_tx; reg mac_to_cu = 1, mac_to_ice = 1;
   wire trap_cu, trap_ice; wire [7:0] led_cu, led_ice;
-  wire fbq_cu, fbq_ice; wire [13:0] fba_cu, fba_ice; wire [7:0] fbd_cu, fbd_ice;
+  wire fbq_cu, fbq_ice, fbs_cu, fbs_ice; wire [13:0] fba_cu, fba_ice; wire [11:0] fbd_cu, fbd_ice;
   soc_core #(.BOARD_ID(1), .CLK_HZ(25000000), .UART_DIV(25), .US_DIV(25), .USE_SPRAM(0)) cu
     (.clk(clk_cu), .resetn(rst_cu), .trap(trap_cu), .uart_rx(ice_tx & mac_to_cu), .uart_tx(cu_tx), .led(led_cu),
-     .fb_req(fbq_cu), .fb_addr(fba_cu), .fb_data(fbd_cu), .fb_ack(fbq_cu),
+     .fb_req(fbq_cu), .fb_addr(fba_cu), .fb_data(fbd_cu), .fb_sel(fbs_cu), .fb_ack(fbq_cu),
      .spi_sck(f_sck), .spi_cs_n(f_cs), .spi_mosi(f_mosi), .spi_miso(f_miso));
   wire f_sck, f_cs, f_mosi, f_miso;
   flash_model flash(.sck(f_sck), .cs_n(f_cs), .mosi(f_mosi), .miso(f_miso));
   soc_core #(.BOARD_ID(2), .CLK_HZ(12000000), .UART_DIV(12), .US_DIV(12), .USE_SPRAM(1)) ice
     (.clk(clk_ice), .resetn(rst_ice), .trap(trap_ice), .uart_rx(cu_tx & mac_to_ice), .uart_tx(ice_tx), .led(led_ice),
-     .fb_req(fbq_ice), .fb_addr(fba_ice), .fb_data(fbd_ice), .fb_ack(fbq_ice),
+     .fb_req(fbq_ice), .fb_addr(fba_ice), .fb_data(fbd_ice), .fb_sel(fbs_ice), .fb_ack(fbq_ice),
      .spi_sck(), .spi_cs_n(), .spi_mosi(), .spi_miso(1'b1));
   // framebuffer write capture (iCEBreaker side)
   integer ffb;
-  always @(fbq_ice) if (rst_ice) $fwrite(ffb, "%0d %0d\n", fba_ice, fbd_ice);
+  always @(fbq_ice) if (rst_ice) $fwrite(ffb, "%0d %0d %0d\n", fbs_ice, fba_ice, fbd_ice);
   // UART monitors
   integer fcu, fice;
   initial begin fcu = $fopen("build/sim_cu_tx.hex", "w"); fice = $fopen("build/sim_ice_tx.hex", "w"); ffb = $fopen("build/sim_fb.txt", "w"); end

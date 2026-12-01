@@ -30,5 +30,7 @@ void hal_fb_tile(int idx, const uint8_t *pix) { int y; for (y = 0; y < 16; y++) 
   if (fbpath) { FILE *f = fopen(fbpath, "wb"); if (f) { fwrite(fb, 1, sizeof fb, f); fclose(f); } } }
 void hal_fb_px(uint32_t addr, uint8_t v) { fb[addr & 0x3fff] = v; }
 int hal_flash_tile(uint32_t n, uint8_t *pix) { (void)n; (void)pix; return 0; }
+void hal_edges(void) {}
+uint32_t hal_edge_sum(void) { return 0; }
 void hal_led(int v) { (void)v; }
 uint32_t hal_overruns(void) { return 0; }

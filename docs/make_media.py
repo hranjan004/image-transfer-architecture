@@ -45,14 +45,7 @@ def anim(s, path):
     frames.append(frame(len(tiles) - 1, None))
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=[60] * (len(frames) - 1) + [2500], loop=0, optimize=True)
 for s, name in zip(sess, ('transfer_clean.gif', 'transfer_6000.gif', 'transfer_4000.gif', 'transfer_loss10.gif')): anim(s, OUT / name)
-# 3. the HDMI frame as the video logic produces it (4 bit ordered dither, 3x scale, 640x480)
-bay = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-fb = IMGS['photo2']                                          # the lossless image the iCEBreaker decoded from the Cu
-H = Image.new('RGB', (640, 480), (0, 17, 51)); px = H.load()
-for y in range(48, 432):
-    for x in range(128, 512):
-        v = fb[((y - 48) // 3) * 128 + (x - 128) // 3]; g = min(15, (v + bay[(y & 3) * 4 + (x & 3)]) >> 4) * 17; px[x, y] = (g, g, g)
-H.save(OUT / 'hdmi_frame.png')
+# 3. the HDMI frame is rendered by docs/make_hue_media.py
 # 4. results chart: PSNR against link cap, adaptive and fixed levels, Cu fetching from the iCEBreaker
 rows = [json.loads(l) for l in open(ROOT / 'logs' / 'stage7_results.jsonl')]
 caps = ['unlimited', '12000', '8000', '6000', '4000']; series = [('adaptive', (88, 166, 255)), ('L0', LEVEL[0]), ('L2', LEVEL[2]), ('L4', LEVEL[4])]
