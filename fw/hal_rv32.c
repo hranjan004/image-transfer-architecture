@@ -1,7 +1,7 @@
 // Board HAL: memory mapped peripherals of soc_core.v (identical on both boards).
 #include "hal.h"
 #define IO ((volatile uint32_t *)0x02000000)
-enum { R_UDATA = 0, R_USTAT, R_TIMER, R_CRC, R_CRCINIT, R_BOARD, R_RAM, R_HZ, R_LED, R_FB, R_EXT, R_FBSTAT, R_SPI, R_SPICS, R_EDGE, R_EDGESUM };
+enum { R_UDATA = 0, R_USTAT, R_TIMER, R_CRC, R_CRCINIT, R_BOARD, R_RAM, R_HZ, R_LED, R_FB, R_EXT, R_FBSTAT, R_SPI, R_SPICS, R_EDGE, R_EDGESUM, R_EDGEINFO };
 uint32_t hal_now_us(void) { return IO[R_TIMER]; }
 int hal_getc(void) { uint32_t v = IO[R_UDATA]; return (v & 0x100) ? (int)(v & 0xff) : -1; }
 void hal_putc(uint8_t c) { while (!(IO[R_USTAT] & 2)) ; IO[R_UDATA] = c; }
@@ -12,6 +12,7 @@ int hal_board_id(void) { return (int)IO[R_BOARD]; }
 uint32_t hal_clk_hz(void) { return IO[R_HZ]; }
 uint32_t hal_ram_bytes(void) { return IO[R_RAM]; }
 uint8_t *hal_img_store(void) { return IO[R_EXT] ? (uint8_t *)0x40000000 : (uint8_t *)0; }
+uint8_t *hal_img_plane(uint32_t id) { return IO[R_EXT] ? (uint8_t *)(id == 201 ? 0x40004000 : 0x40000000) : (uint8_t *)0; }
 void hal_fb_tile(int idx, const uint8_t *pix) {
   int x, y; uint32_t base;
   if (IO[R_BOARD] != 2) return;
@@ -34,7 +35,9 @@ int hal_flash_tile(uint32_t n, uint8_t *pix) {
   if (pix) fl_read(0x100100 + (n << 8), pix, 256);
   return 1;
 }
-void hal_edges(void) { if (IO[R_BOARD] != 2) return; while (IO[R_FBSTAT] & 1) ; IO[R_EDGE] = 1; while (IO[R_EDGE] & 1) ; }
-uint32_t hal_edge_sum(void) { return IO[R_EDGESUM]; }
+static void edge_run(uint32_t cmd) { while (IO[R_FBSTAT] & 1) ; IO[R_EDGE] = cmd; while (IO[R_EDGE] & 1) ; }
+void hal_edges(void) { if (IO[R_BOARD] == 2) edge_run(1); }
+const uint8_t *hal_edge_tile(uint32_t n) { if (IO[R_BOARD] != 2) return 0; edge_run(2 | (n << 8)); return (const uint8_t *)0x4000a000; }
+void hal_edge_info(uint8_t *o) { int i; for (i = 0; i < 8; i++) o[i] = (uint8_t)(IO[R_EDGESUM + (i >> 2)] >> ((i & 3) << 3)); }
 void hal_led(int v) { IO[R_LED] = (uint32_t)v; }
 uint32_t hal_overruns(void) { return IO[R_USTAT] >> 8; }

@@ -7,6 +7,7 @@
 module soc_core #(
   parameter RAM_WORDS = 3072,
   parameter FIRMWARE = "build/fw.hex",
+  parameter EXT_INIT = "",            // simulation only: preload of the external RAM
   parameter BOARD_ID = 1,
   parameter CLK_HZ = 25000000,
   parameter UART_DIV = 25,            // clocks per bit (1 Mbaud)
@@ -54,16 +55,18 @@ module soc_core #(
 
   // ---- optional external RAM (image store on the iCEBreaker) ----
   wire [31:0] ext_q;
-  reg edge_start; wire edge_busy, edge_rd_en, edge_wr_valid, edge_wr_ready; wire [13:0] edge_rd_addr, edge_wr_addr; wire [11:0] edge_wr_rgb; wire [31:0] edge_sum;
+  reg edge_start, edge_tile_start; reg [5:0] edge_tile; wire edge_busy, edge_en, edge_wr_valid, edge_wr_ready; wire [13:0] edge_addr, edge_wr_addr; wire [11:0] edge_wr_rgb;
+  wire [31:0] edge_sum, edge_wdata; wire [3:0] edge_wstrb; wire [10:0] edge_max; wire [15:0] edge_gain;
   generate if (USE_SPRAM) begin : ext
     // the HSV edge stage borrows the RAM port while it runs; the firmware waits for it
-    spram16k32 ram_ext(.clk(clk), .en(edge_busy ? edge_rd_en : strobe && sel_ext), .addr(edge_busy ? edge_rd_addr : mem_addr[15:2]),
-      .wdata(mem_wdata), .wstrb(edge_busy ? 4'd0 : mem_wstrb), .rdata(ext_q));
-    edge_hsv edges(.clk(clk), .resetn(resetn), .start(edge_start), .busy(edge_busy), .rd_en(edge_rd_en), .rd_addr(edge_rd_addr), .rd_data(ext_q),
-      .wr_valid(edge_wr_valid), .wr_addr(edge_wr_addr), .wr_rgb(edge_wr_rgb), .wr_ready(edge_wr_ready), .checksum(edge_sum));
+    spram16k32 #(.INIT(EXT_INIT)) ram_ext(.clk(clk), .en(edge_busy ? edge_en : strobe && sel_ext), .addr(edge_busy ? edge_addr : mem_addr[15:2]),
+      .wdata(edge_busy ? edge_wdata : mem_wdata), .wstrb(edge_busy ? edge_wstrb : mem_wstrb), .rdata(ext_q));
+    edge_hsv edges(.clk(clk), .resetn(resetn), .start(edge_start), .start_tile(edge_tile_start), .tile(edge_tile), .busy(edge_busy),
+      .ram_en(edge_en), .ram_addr(edge_addr), .ram_rdata(ext_q), .ram_wstrb(edge_wstrb), .ram_wdata(edge_wdata),
+      .wr_valid(edge_wr_valid), .wr_addr(edge_wr_addr), .wr_rgb(edge_wr_rgb), .wr_ready(edge_wr_ready), .checksum(edge_sum), .gmax(edge_max), .gain(edge_gain));
   end else begin : noext
-    assign ext_q = 32'd0; assign edge_busy = 1'b0; assign edge_rd_en = 1'b0; assign edge_rd_addr = 14'd0;
-    assign edge_wr_valid = 1'b0; assign edge_wr_addr = 14'd0; assign edge_wr_rgb = 12'd0; assign edge_sum = 32'd0;
+    assign ext_q = 32'd0; assign edge_busy = 1'b0; assign edge_en = 1'b0; assign edge_addr = 14'd0; assign edge_wdata = 32'd0; assign edge_wstrb = 4'd0;
+    assign edge_wr_valid = 1'b0; assign edge_wr_addr = 14'd0; assign edge_wr_rgb = 12'd0; assign edge_sum = 32'd0; assign edge_max = 11'd0; assign edge_gain = 16'd0;
   end endgenerate
 
   // ---- UART ----
@@ -129,14 +132,15 @@ module soc_core #(
   //  1 UART status R {overruns[15:8], tx_ready[1], rx_avail[0]}
   //  2 timer, microseconds                  3 CRC: W byte, R result      4 CRC init (W)
   //  5 board id   6 RAM bytes   7 clock Hz  8 LEDs   9 framebuffer write {addr[21:8], pixel[7:0]}
-  // 14 HSV edge stage: W start, R busy    15 checksum of the last edge image
+  // 14 HSV edge stage: W bit 0 full run, bit 1 one tile (number in bits 13:8), R busy
+  // 15 checksum of the last edge image    16 {gain, max magnitude} of the last full run
   // 10 external RAM bytes       11 framebuffer busy      12 SPI byte: W send, R {busy[8], received[7:0]}   13 SPI chip select (W)
   reg [1:0] fb_ack_s;
   wire fb_busy = fb_req ^ fb_ack_s[1];
   assign edge_wr_ready = edge_wr_valid && !fb_busy;
   reg [31:0] io_q;
   always @(posedge clk) begin
-    tx_start <= 0; edge_start <= 0;
+    tx_start <= 0; edge_start <= 0; edge_tile_start <= 0;
     fb_ack_s <= {fb_ack_s[0], fb_ack};
     if (!resetn) begin led <= 0; crc <= 32'hffffffff; fb_req <= 0; fb_addr <= 0; fb_data <= 0; fb_sel <= 0; tx_byte <= 0; end
     else begin
@@ -146,7 +150,7 @@ module soc_core #(
         6'd4: crc <= 32'hffffffff;
         6'd8: led <= mem_wdata[7:0];
         6'd9: begin fb_addr <= mem_wdata[21:8]; fb_data <= {4'd0, mem_wdata[7:0]}; fb_sel <= 0; fb_req <= ~fb_req; end
-        6'd14: edge_start <= 1;
+        6'd14: begin edge_start <= mem_wdata[0]; edge_tile_start <= mem_wdata[1]; edge_tile <= mem_wdata[13:8]; end
         default: ;
       endcase
       if (edge_wr_ready) begin fb_addr <= edge_wr_addr; fb_data <= edge_wr_rgb; fb_sel <= 1; fb_req <= ~fb_req; end   // colour pixel from the edge stage
@@ -162,8 +166,9 @@ module soc_core #(
       6'd10: io_q <= USE_SPRAM ? 32'd65536 : 32'd0;
       6'd11: io_q <= {31'd0, fb_busy};
       6'd12: io_q <= {23'd0, spi_busy, spi_sh};
-      6'd14: io_q <= {31'd0, edge_busy || edge_start};
+      6'd14: io_q <= {31'd0, edge_busy || edge_start || edge_tile_start};
       6'd15: io_q <= edge_sum;
+      6'd16: io_q <= {edge_gain, 5'd0, edge_max};
       default: io_q <= 32'd0;
     endcase
   end
@@ -208,10 +213,10 @@ module uart_tx #(parameter DIV = 25)(input clk, input resetn, output reg tx, inp
 endmodule
 
 // 16K x 32 single port RAM from two SB_SPRAM256KA blocks (behavioural model under SIM).
-module spram16k32(input clk, input en, input [13:0] addr, input [31:0] wdata, input [3:0] wstrb, output [31:0] rdata);
+module spram16k32 #(parameter INIT = "") (input clk, input en, input [13:0] addr, input [31:0] wdata, input [3:0] wstrb, output [31:0] rdata);
 `ifdef SIM
   reg [31:0] m [0:16383]; reg [31:0] q; integer b, i0;
-  initial for (i0 = 0; i0 < 16384; i0 = i0 + 1) m[i0] = 0;
+  initial begin for (i0 = 0; i0 < 16384; i0 = i0 + 1) m[i0] = 0; if (INIT != "") $readmemh(INIT, m); end
   always @(posedge clk) if (en) begin
     q <= m[addr];
     for (b = 0; b < 4; b = b + 1) if (wstrb[b]) m[addr][8*b +: 8] <= wdata[8*b +: 8];

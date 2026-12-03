@@ -116,8 +116,9 @@ static char hbuf[128];
 
 static int has_img(void) { return hal_img_store() || hal_flash_tile(0, 0); }
 static void get_tile(uint32_t id, uint32_t n, uint8_t *pix) {
-  uint8_t *st = hal_img_store();
-  if (id >= 128 && st) { int y; const uint8_t *p = st + ((n >> 3) << 11) + ((n & 7) << 4); for (y = 0; y < 16; y++) mcpy(pix + (y << 4), p + (y << 7), 16); }
+  uint8_t *st = hal_img_plane(id); const uint8_t *e;
+  if (id >= 202 && (e = hal_edge_tile(n)) != 0) mcpy(pix, e + ((id & 1) << 8), 256);       // 202: H plane, 203: V plane of the edge stage
+  else if (id >= 128 && st) { int y; const uint8_t *p = st + ((n >> 3) << 11) + ((n & 7) << 4); for (y = 0; y < 16; y++) mcpy(pix + (y << 4), p + (y << 7), 16); }
   else if (id >= 128 && hal_flash_tile(n, pix)) ;            // read straight from SPI flash, one tile at a time
   else synth_tile((int)id, (int)(n & 7), (int)(n >> 3), pix);
 }
@@ -261,9 +262,9 @@ static void do_ctrl(void) {
   uint8_t r[40]; int n = 1; uint8_t cmd = ctrl_len ? ctrl_buf[0] : 0, tok = ctrl_tok;
   r[0] = cmd;
   if (cmd == 'P') { r[1] = (uint8_t)hal_board_id(); put32(r + 2, hal_ram_bytes()); put32(r + 6, has_img() ? 16384u : 0u); put32(r + 10, hal_clk_hz()); put32(r + 14, hal_now_us());
-    put32(r + 18, st_crcerr); put32(r + 22, hal_overruns()); put32(r + 26, st_retx); r[30] = 6; put32(r + 31, hal_edge_sum()); n = 35; }   // r[30] = firmware revision
+    put32(r + 18, st_crcerr); put32(r + 22, hal_overruns()); put32(r + 26, st_retx); r[30] = 7; hal_edge_info(r + 31); n = 39; }   // r[30] = firmware revision
   else if (cmd == 'U') { uint8_t *st = hal_img_store(); uint32_t off = (uint32_t)ctrl_buf[1] | ((uint32_t)ctrl_buf[2] << 8); r[1] = 0;
-    if (st && off + (uint32_t)(ctrl_len - 3) <= 16384u) { mcpy(st + off, ctrl_buf + 3, ctrl_len - 3); r[1] = 1; } n = 2; }
+    if (st && off + (uint32_t)(ctrl_len - 3) <= 65536u) { mcpy(st + off, ctrl_buf + 3, ctrl_len - 3); r[1] = 1; } n = 2; }
   else if (cmd == 'V') { uint32_t off = (uint32_t)ctrl_buf[1] | ((uint32_t)ctrl_buf[2] << 8); int i; for (i = 3; i < ctrl_len; i++) hal_fb_px(off + (uint32_t)(i - 3), ctrl_buf[i]); r[1] = 1; n = 2; }   // viewer: the Mac draws into the framebuffer
   else if (cmd == 'X') { tx_seq = 0; rx_expect = 0; rx_release(); srtt_us = 60000; st_retx = 0; st_crcerr = 0; }   // reset link state
   send_frame(T_CTRLACK, tok, 0, r, n);

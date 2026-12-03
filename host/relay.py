@@ -118,11 +118,15 @@ class Relay:
     def ping(self, port):
         t0 = time.monotonic(); p = self.ctrl(port, b'P'); t1 = time.monotonic()
         bid, ram, store, hz, us, crcerr, ovr, retx = struct.unpack('<BIIIIIII', p[1:30])
-        return dict(port=self.names[port], fw_rev=p[30] if len(p) > 30 else 1, edge_sum=struct.unpack('<I', p[31:35])[0] if len(p) >= 35 else None, board=bid, ram=ram, store=store, clk_hz=hz, board_us=us, crc_errors=crcerr, overruns=ovr, retx=retx, mac_rtt_ms=round((t1 - t0) * 1000, 3))
+        return dict(port=self.names[port], fw_rev=p[30] if len(p) > 30 else 1, edge_sum=struct.unpack('<I', p[31:35])[0] if len(p) >= 35 else None, edge_max=struct.unpack('<I', p[35:39])[0] & 0x7ff if len(p) >= 39 else None, edge_gain=struct.unpack('<I', p[35:39])[0] >> 16 if len(p) >= 39 else None, board=bid, ram=ram, store=store, clk_hz=hz, board_us=us, crc_errors=crcerr, overruns=ovr, retx=retx, mac_rtt_ms=round((t1 - t0) * 1000, 3))
     def upload(self, port, img):
         for off in range(0, 16384, 96):
             a = self.ctrl(port, b'U' + struct.pack('<H', off) + img[off:off + 96])
             if a[1] != 1: raise RuntimeError('upload refused (board has no image store)')
+    def load(self, port, off, data):
+        """Writes bytes into the board's external RAM (the edge stage tables live above the two images)."""
+        for k in range(0, len(data), 96):
+            if self.ctrl(port, b'U' + struct.pack('<H', off + k) + data[k:k + 96])[1] != 1: raise RuntimeError('load refused')
     def view(self, port, img):
         for off in range(0, 16384, 96): self.ctrl(port, b'V' + struct.pack('<H', off) + bytes(img[off:off + 96]), timeout=1.0)
     def session(self, client, img_id, mode, ntiles, deadline_ms, ref_img, timeout=None):

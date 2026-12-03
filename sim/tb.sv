@@ -15,7 +15,7 @@ module tb;
      .spi_sck(f_sck), .spi_cs_n(f_cs), .spi_mosi(f_mosi), .spi_miso(f_miso));
   wire f_sck, f_cs, f_mosi, f_miso;
   flash_model flash(.sck(f_sck), .cs_n(f_cs), .mosi(f_mosi), .miso(f_miso));
-  soc_core #(.BOARD_ID(2), .CLK_HZ(12000000), .UART_DIV(12), .US_DIV(12), .USE_SPRAM(1)) ice
+  soc_core #(.BOARD_ID(2), .CLK_HZ(12000000), .UART_DIV(12), .US_DIV(12), .USE_SPRAM(1), .EXT_INIT("build/ext_init.hex")) ice
     (.clk(clk_ice), .resetn(rst_ice), .trap(trap_ice), .uart_rx(cu_tx & mac_to_ice), .uart_tx(ice_tx), .led(led_ice),
      .fb_req(fbq_ice), .fb_addr(fba_ice), .fb_data(fbd_ice), .fb_sel(fbs_ice), .fb_ack(fbq_ice),
      .spi_sck(), .spi_cs_n(), .spi_mosi(), .spi_miso(1'b1));

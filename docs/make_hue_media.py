@@ -1,61 +1,47 @@
-"""Renders the visuals for the HSV edge stage from the images the iCEBreaker decoded (saved by host/stage8.py)
-and the bit exact model of the edge logic. The board's checksum of each edge image matched this model."""
-import json, math, sys
+"""Renders the visuals for the HSV edge stage from the images saved by host/stage9.py in build/xfer/:
+what the iCEBreaker decoded, and the H and V planes the Cu fetched from it."""
+import colorsys, json, math, sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-ROOT = Path(__file__).resolve().parent.parent; OUT = ROOT / 'docs' / 'media'; sys.path.insert(0, str(ROOT / 'host'))
-from edge_model import edge_rgb, pixel
+ROOT = Path(__file__).resolve().parent.parent; OUT = ROOT / 'docs' / 'media'; X = ROOT / 'build' / 'xfer'; sys.path.insert(0, str(ROOT / 'host'))
+import edge_model as em
 BG, FG, DIM = (13, 17, 23), (230, 237, 243), (139, 148, 158)
-LEVEL = [(63, 185, 80), (163, 201, 58), (227, 179, 65), (240, 136, 62), (248, 81, 73)]
 NAMES = {'photo1': 'camera', 'photo2': 'chelsea', 'photo3': 'brick'}
 def font(n): return ImageFont.load_default(size=n)
 def rgb8(v): return (((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17)
-def load(photo, lvl): return (ROOT / 'build' / f'edge_{photo}_{lvl}.bin').read_bytes()
-def gray(g): return Image.frombytes('L', (128, 128), g).convert('RGB')
-def hue(g):
-    im = Image.new('RGB', (128, 128)); im.putdata([rgb8(v) for v in edge_rgb(g)]); return im
+def load(p, what): return (X / f'{p}_{what}.gray').read_bytes()
+def gray(g): return Image.frombytes('L', (128, 128), bytes(g)).convert('RGB')
+def hsv(h, v):
+    im = Image.new('RGB', (128, 128)); im.putdata([tuple(int(round(c * 255)) for c in colorsys.hsv_to_rgb(a / 180, 1.0, b / 255)) for a, b in zip(h, v)]); return im
 def big(im, k=2): return im.resize((128 * k, 128 * k), Image.NEAREST)
-rows = [json.loads(l) for l in open(ROOT / 'logs' / 'stage8_results.jsonl')]
-res = {(r['photo'], r['level']): r for r in rows}
-def key(d, cx, cy, r0, r1):
-    # colour key: the colour the logic gives a strong edge whose gradient points in each direction
-    for a in range(0, 3600, 5):
-        t = math.radians(a / 10); c = rgb8(pixel(int(600 * math.cos(t)), int(600 * math.sin(t))))
-        d.line((cx + r0 * math.cos(t), cy - r0 * math.sin(t), cx + r1 * math.cos(t), cy - r1 * math.sin(t)), fill=c, width=3)
-# 1. the HDMI frame as the video logic produces it: two 2x windows, gray with 4 bit ordered dither, and the edge image
+rows = [json.loads(l) for l in open(ROOT / 'logs' / 'stage9_results.jsonl')]
+edge = {r['photo']: r for r in rows if r['what'] == 'edge stage'}
+# 1. the HDMI frame as the video logic produces it: two 2x windows, gray with 4 bit ordered dither, and the edge image in 12 bit colour
 bay = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
-def hdmi(g):
-    H = Image.new('RGB', (640, 480), (0, 17, 51)); px = H.load(); e = edge_rgb(g)
+def hdmi(p):
+    g = load(p, 'A_ice_decoded'); h = load(p, 'C_board_H'); v = load(p, 'C_board_V')
+    H = Image.new('RGB', (640, 480), (0, 17, 51)); px = H.load()
     for y in range(112, 368):
         for x in range(48, 304):
-            v = g[((y - 112) // 2) * 128 + (x - 48) // 2]; q = min(15, (v + bay[(y & 3) * 4 + (x & 3)]) >> 4) * 17; px[x, y] = (q, q, q)
-        for x in range(336, 592): px[x, y] = rgb8(e[((y - 112) // 2) * 128 + (x - 336) // 2])
+            s = g[((y - 112) // 2) * 128 + (x - 48) // 2]; q = min(15, (s + bay[(y & 3) * 4 + (x & 3)]) >> 4) * 17; px[x, y] = (q, q, q)
+        for x in range(336, 592):
+            k = ((y - 112) // 2) * 128 + (x - 336) // 2; px[x, y] = rgb8(em.rgb444(h[k], v[k]))
     return H
-hdmi(load('photo2', 'lossless')).save(OUT / 'hdmi_frame.png')
-# 2. gallery: the three sample photos as decoded lossless by the iCEBreaker, with their edge images
-W = Image.new('RGB', (3 * 536 + 16, 330), BG); d = ImageDraw.Draw(W)
+hdmi('photo2').save(OUT / 'hdmi_frame.png')
+# 2. gallery: for each photo the decoded image, the H plane, the V plane and the colour image they make with S = 255
+W = Image.new('RGB', (4 * 264 + 8, 3 * 300 + 8), BG); d = ImageDraw.Draw(W)
 for i, p in enumerate(('photo1', 'photo2', 'photo3')):
-    g = load(p, 'lossless'); x = 16 + i * 536
-    W.paste(big(gray(g)), (x, 16)); W.paste(big(hue(g)), (x + 264, 16))
-    d.text((x, 282), f'{NAMES[p]}, decoded lossless', fill=FG, font=font(15)); d.text((x, 304), f"edge image checksum {res[(p, 'lossless')]['board_sum']}, board and model agree", fill=DIM, font=font(13))
+    g = load(p, 'A_ice_decoded'); h = load(p, 'C_board_H'); v = load(p, 'C_board_V'); y = 8 + i * 300; e = edge[p]
+    panels = [(gray(g), f'{NAMES[p]}, decoded lossless'), (gray(h), 'H plane, 0 to 179'), (gray(v), f"V plane, strongest edge {e['board_max']}"), (hsv(h, v), 'H, S = 255, V as colour')]
+    for k, (im, label) in enumerate(panels):
+        W.paste(big(im), (8 + k * 264, y)); d.text((8 + k * 264, y + 262), label, fill=FG if k in (0, 3) else DIM, font=font(14))
 W.save(OUT / 'hue_gallery.png')
-# 3. what compression does to the edges: the camera image at the five levels
-W = Image.new('RGB', (5 * 272 + 16, 600), BG); d = ImageDraw.Draw(W)
-for L in range(5):
-    lvl = 'lossless' if L == 0 else f'L{L}'; g = load('photo1', lvl); x = 16 + L * 272; r = res[('photo1', lvl)]
-    W.paste(big(gray(g)), (x, 16)); W.paste(big(hue(g)), (x, 280))
-    ps = 'lossless' if L == 0 else f"{r['psnr_db']:.1f} dB"
-    d.text((x, 544), f'Level {L}', fill=LEVEL[L], font=font(18)); d.text((x, 568), f"{ps}, {r['lit_pct']:.0f}% of pixels coloured", fill=FG, font=font(14))
-W.save(OUT / 'hue_levels.png')
-# 4. animation: the HDMI frame for each photo at each level, with the colour key
+# 3. animation: the HDMI frame for the three photos
 frames = []
 for p in ('photo2', 'photo1', 'photo3'):
-    for L in range(5):
-        lvl = 'lossless' if L == 0 else f'L{L}'; r = res[(p, lvl)]
-        F = Image.new('RGB', (640, 560), BG); F.paste(hdmi(load(p, lvl)), (0, 0)); d = ImageDraw.Draw(F)
-        d.text((16, 492), f'{NAMES[p]}  level {L}', fill=LEVEL[L], font=font(18))
-        d.text((16, 520), ('lossless' if L == 0 else f"{r['psnr_db']:.1f} dB") + f"   edge checksum {r['board_sum']}", fill=FG, font=font(14))
-        key(d, 590, 520, 14, 30); d.text((440, 512), 'edge direction', fill=DIM, font=font(13))
-        frames.append(F.convert('P', palette=Image.ADAPTIVE, colors=128))
-frames[0].save(OUT / 'hue_stage.gif', save_all=True, append_images=frames[1:], duration=1100, loop=0, optimize=True)
-print('rendered', [f.name for f in sorted(OUT.glob('hue_*'))], 'and hdmi_frame.png')
+    e = edge[p]; F = Image.new('RGB', (640, 540), BG); F.paste(hdmi(p), (0, 0)); d = ImageDraw.Draw(F)
+    d.text((16, 490), f'{NAMES[p]}, fetched lossless from the Cu', fill=FG, font=font(16))
+    d.text((16, 514), f"edge checksum {e['board_sum']}   strongest edge {e['board_max']}   gain {e['board_gain']}", fill=DIM, font=font(13))
+    frames.append(F.convert('P', palette=Image.ADAPTIVE, colors=128))
+frames[0].save(OUT / 'hue_stage.gif', save_all=True, append_images=frames[1:], duration=1800, loop=0, optimize=True)
+print('rendered hdmi_frame.png hue_gallery.png hue_stage.gif')

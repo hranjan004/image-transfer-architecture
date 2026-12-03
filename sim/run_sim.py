@@ -48,18 +48,28 @@ def run(name, client, img_id, mode, ntiles, ref_img, upload, ms):
         fbok = img == exp
         print(f'   framebuffer writes {len(fb)}, contents match decoded tiles: {fbok}'); ok &= fbok
         from edge_model import edge_rgb
-        copy = bytearray(16384)
+        copy = bytearray(PRELOAD)
         for a, d in exp.items(): copy[a] = d
         want = edge_rgb(bytes(copy)); edok = len(col) == 16384 and all(col.get(a) == want[a] for a in range(16384))
         print(f'   HSV edge stage wrote {len(col)} colour pixels, all match the reference model: {edok}'); ok &= edok
     print('   RESULT', 'PASS' if ok else 'FAIL'); return ok
 photo = open(ROOT / 'images' / 'photo1.gray', 'rb').read()
+# external RAM of the simulated iCEBreaker: empty store, a photo standing in for the last decoded image, the edge stage tables
+import edge_model
+PRELOAD = open(ROOT / 'images' / 'photo3.gray', 'rb').read()
+ext = bytes(16384) + PRELOAD + edge_model.tables_blob(); ext += bytes(65536 - len(ext))
+open('build/ext_init.hex', 'w').write(''.join('%08x\n' % int.from_bytes(ext[i:i + 4], 'little') for i in range(0, 65536, 4)))
 subprocess.run('verilator --binary --timing -j 4 -O2 -DSIM -Wno-fatal -Wno-lint -Wno-style --top-module tb --Mdir build/obj_sim sim/tb.sv rtl/soc_core.v rtl/edge_hsv.v rtl/picorv32.v > build/verilator.log 2>&1', shell=True, check=True)
 subprocess.run([sys.executable, 'host/make_flash_img.py', 'images/photo2.gray', 'build/cu_flash_img.bin'], check=True)
 open('build/flash_img.hex', 'w').write(''.join('%02x\n' % b for b in open('build/cu_flash_img.bin', 'rb').read()))
 a = run('cu client, iCEBreaker serves uploaded photo, adaptive', 'cu', 200, 0, 4, photo, photo[:2048], 330)
-b = run('iCEBreaker client, Cu serves synthetic card, fixed L1', 'ice', 3, 2, 4, synth_image(3), b'', 330)
-c = run('iCEBreaker client, Cu serves synthetic card, lossless', 'ice', 5, 1, 3, synth_image(5), b'', 300)
+b = run('iCEBreaker client, Cu serves synthetic card, fixed L1', 'ice', 3, 2, 4, synth_image(3), b'', 400)
+c = run('iCEBreaker client, Cu serves synthetic card, lossless', 'ice', 5, 1, 3, synth_image(5), b'', 370)
 photo2 = open(ROOT / 'images' / 'photo2.gray', 'rb').read()
-d = run('iCEBreaker client, Cu serves photo2 from its SPI flash model, fixed L1', 'ice', 200, 2, 4, photo2, b'', 340)
-sys.exit(0 if a and b and c and d else 1)
+d = run('iCEBreaker client, Cu serves photo2 from its SPI flash model, fixed L1', 'ice', 200, 2, 4, photo2, b'', 410)
+hp, vp, gmax, _ = edge_model.edge_hsv(PRELOAD)
+vp = bytes(edge_model.value(edge_model.mag(*edge_model.gradients(PRELOAD, x, y)), 4096) for y in range(128) for x in range(128))   # no full run yet: gain at its reset value
+e = run('Cu client fetches the image the iCEBreaker holds as decoded (id 201), lossless', 'cu', 201, 1, 3, PRELOAD, b'', 330)
+f = run('Cu client fetches the H plane of the edge stage (id 202), lossless', 'cu', 202, 1, 4, hp, b'', 330)
+g = run('Cu client fetches the V plane of the edge stage (id 203), lossless', 'cu', 203, 1, 4, vp, b'', 330)
+sys.exit(0 if a and b and c and d and e and f and g else 1)

@@ -24,17 +24,18 @@ One RTL tree and one firmware binary serve both boards. The same C source also b
 | HTTP/1.1 subset | `fw/node.c` | one tile per GET, with the tile's error and CRC in the response headers |
 | Tile codec | `fw/codec.c` | three level integer Haar transform, shift quantiser, Rice coding, no multiplies |
 | Reliable link | `fw/node.c` | COBS frames, CRC-32, Go-Back-N with a window of four |
-| HSV edge stage | `rtl/edge_hsv.v` | Sobel, edge direction to hue and edge strength to brightness, on the iCEBreaker |
+| HSV edge stage | `rtl/edge_hsv.v` | Sobel, table based hue and value of every edge, on the iCEBreaker |
 | UART, FIFO, CRC, timer, SPI | `rtl/soc_core.v` | hardware that moves and timestamps bytes |
 | CPU | `rtl/picorv32.v` | PicoRV32, RV32IC, no multiplier |
 
 | Resource | Alchitry Cu V2 | iCEBreaker |
 | --- | --- | --- |
-| Logic cells | 2,681 of 7,680 | 3,617 of 5,280 |
+| Logic cells | 2,670 of 7,680 | 4,041 of 5,280 |
 | Block RAM | 29 of 32 | 29 of 30 |
 | SPRAM | none | 4 of 4 |
-| Timing limit reported by nextpnr | 54 MHz | 16 MHz |
-| Firmware | 8,884 bytes in a 12,288 byte RAM | same binary |
+| DSP blocks | none | 7 of 8 |
+| Timing limit reported by nextpnr | 52 MHz | 20 MHz |
+| Firmware | 9,012 bytes in a 12,288 byte RAM | same binary |
 
 ## The codec
 
@@ -82,28 +83,184 @@ The iCEBreaker draws each tile into a 128 by 128 framebuffer as it decodes it. T
 
 ## HSV edge stage
 
-![The edge stage on the three sample images](docs/media/hue_gallery.png)
+![The decoded image, the H plane, the V plane and their colour image for the three sample images](docs/media/hue_gallery.png)
 
-When an image has arrived, a hardware block on the iCEBreaker runs a 3 by 3 Sobel filter over it and writes one colour pixel per position into a second framebuffer. The hue is the direction of the gradient, atan2(Gy, Gx). The value is the gradient magnitude passed through a sigmoid lookup table, which acts as a soft threshold. The saturation is always full. Flat areas therefore stay black and every edge takes a colour that tells which way it faces.
+When an image has arrived, a hardware block on the iCEBreaker computes a hue and a value for every pixel. The hue is the direction of the edge at that pixel and the value is its strength, so flat areas stay black and every edge takes a colour that tells which way it faces. The method is the HSV stage of my earlier Sobel pipeline, rebuilt here as a sequential block that reads the image and its three tables from SPRAM. The formulas are in the next section.
 
-| Part | How it is built |
-| --- | --- |
-| Gradients | nine reads per pixel from the image copy in SPRAM, with the border pixels replicated |
-| Hue | the octant is found from the signs and from which of the two gradients is larger, then seven comparisons of 8 times the smaller against multiples of the larger pick the angle. The result has 96 steps of 3.75 degrees |
-| Value | 64 entry sigmoid table indexed by the sum of the two absolute gradients |
-| Colour | HSV to 12 bit RGB by sector, with two register stages so the arithmetic stays off the critical path |
+The block makes two passes over the image. The first finds the strongest edge. The second writes each pixel to the colour framebuffer and folds the H and V bytes into a checksum. The firmware can also ask the block for the H and V bytes of a single tile, which is how the iCEBreaker serves both planes over HTTP as images 202 and 203. The pictures above are those planes as the Cu fetched them.
 
-The approximation is within 4.71 degrees of the exact arctangent and 1.69 degrees on average. The block uses no multiplier blocks and no block RAM, and together with the second video window it adds about 730 logic cells and the fourth SPRAM for the colour framebuffer.
+![The HDMI frame for the three images](docs/media/hue_stage.gif)
 
-`host/edge_model.py` is a bit exact model of the logic. In simulation every colour pixel is compared with it. On the boards the logic keeps a checksum of the edge image, the firmware reports it, and the host compares it with the model run on the same decoded image. All 18 runs matched, three images at five fixed levels and the adaptive mode.
+## Formulas
 
-![The camera image and its edges at the five quality levels](docs/media/hue_levels.png)
+### Transfer
 
-The edge image is also a sensitive view of what compression costs. On the camera image the share of coloured pixels falls from 46 percent at the lossless level to 38 percent at the coarsest one, as the fine texture is quantised away and only the strong outlines remain.
+A 128 by 128 image is 64 tiles of 16 by 16 pixels, and tile `n` has its top left corner at `x = 16 * (n mod 8)`, `y = 16 * floor(n / 8)`. One HTTP request moves one tile.
 
-![The HDMI frame for each image and level](docs/media/hue_stage.gif)
+```
+GET /img/<id>/tile/<n>?q=<level>          level 0 (lossless) to 4
+200 OK  Content-Length, X-Tile: n, X-SSE: squared error of this tile, X-CRC32: CRC of the decoded pixels
+```
 
-More transfers: [4,000 B/s cap](docs/media/transfer_4000.gif) and [10% frame loss](docs/media/transfer_loss10.gif).
+Transform. Each tile goes through three levels of the integer Haar transform (S transform), on rows and then on columns, on the 16, 8 and 4 wide low band. For a pair `a`, `b`:
+
+```
+forward    d = b - a          l = a + floor(d / 2)
+inverse    a = l - floor(d / 2)    b = d + a
+```
+
+Both use only adds and shifts and the inverse undoes the forward exactly, which is what makes level 0 lossless.
+
+Quantiser. The 2 by 2 low band is sent as is. Each of the other nine bands is divided by a power of two that depends on the level and on the decomposition (3 is the coarsest detail, 1 the finest):
+
+```
+shift s      decomposition 3   2   1
+level 0                    0   0   0
+level 1                    2   1   1
+level 2                    3   2   1
+level 3                    4   3   2
+level 4                 drop   3   2
+
+encode   q  = sign(c) * floor(|c| / 2^s)
+decode   c' = sign(q) * (|q| * 2^s + 2^(s-1))      and 0 when q = 0
+```
+
+Entropy code. Each band is Rice coded with its own parameter `k`:
+
+```
+u = 2q for q >= 0,  -2q - 1 for q < 0                   zigzag to unsigned
+k = smallest k with  count * 2^k >= sum of u            a band of zeros costs one bit
+code(u) = floor(u / 2^k) ones, a zero, then the low k bits of u
+          fifteen ones followed by u in 12 bits when floor(u / 2^k) >= 15
+```
+
+A tile that would exceed 256 bytes is sent raw in 257 bytes.
+
+Framing and retransmission. Every HTTP message is cut into frames of up to 120 payload bytes:
+
+```
+frame = COBS( type | seq | ack | payload | CRC-32 )  0x00
+```
+
+CRC-32 is the zlib polynomial, computed in hardware. The sender keeps a Go-Back-N window of four frames, retransmits from the oldest unacknowledged frame on a timeout or a duplicate acknowledgement, and takes the peer's reply as an acknowledgement.
+
+Rate control. Before each tile the client predicts the time of a full request cycle at every level from a least squares fit with forgetting, and takes the best level that fits its share of the time left:
+
+```
+pred(L)  = a + b * size(L) + p_retx * (2 * srtt + 10 ms)
+budget   = ((deadline - now - reserve) / tiles_left) * (243 / 256) / over
+level    = lowest L with pred(L) <= budget
+```
+
+`a` and `b` are the fitted fixed and per byte costs, `size(L)` is a running mean of the coded size at level `L`, `reserve` is one slow cycle, and `over` is a decaying maximum of measured time over predicted time. An upgrade needs clear room, is not made in the last eight tiles, and the level moves by one step at a time, except that the controller drops straight to level 4 when even that would no longer finish.
+
+Quality. The server decodes its own output, so each response carries the exact error:
+
+```
+MSE  = (sum of X-SSE over the displayed tiles + error of missing tiles) / 16384
+PSNR = 10 * log10(255^2 / MSE)                infinite when the image is bit exact
+SSIM   with an 11 tap Gaussian window, sigma 1.5
+```
+
+### HSV edge stage
+
+```
+Gx = [-1 0 1; -2 0 2; -1 0 1] * image          Gy = transpose of that kernel, border pixels replicated
+mag = sqrt(Gx^2 + Gy^2)
+H   = 179 * (atan2(Gy, Gx) + pi) / (2 * pi)    0 to 179
+V   = 255 * sigmoid(8 * (mag / max - 0.5))     max = strongest edge in the image
+S   = 255
+```
+
+None of these is computed directly. Each comes from a table:
+
+```
+mag    sum = Gx^2 + Gy^2 (two DSP squares)
+       row = floor(sum / 64) for sum < 65536, else 1024 + floor(sum / 2048)
+       mag = SQRT[row]                          each row holds the root of its midpoint
+
+H      shift |Gx| and |Gy| together until the larger is 32 to 63
+       hi = larger, lo = smaller, swap = |Gy| > |Gx|
+       t  = HUE[{hi[4:0], lo[5:0]}]             atan(lo / hi) in 1/8 hue units, 0 to 179
+       a  = 358 - t if swap, else t
+       h8 = a          Gx < 0, Gy < 0           h8 = 1432 - a    Gx < 0, Gy >= 0
+            716 - a    Gx >= 0, Gy < 0               716 + a     Gx >= 0, Gy >= 0
+       H  = floor((h8 + 4) / 8)
+
+V      gain = round(4096 * 511 / max)           one division per image
+       V    = VALUE[min(floor(mag * gain / 4096), 511)]
+       VALUE[i] = floor(255 / (1 + exp(-8 * (i / 511 - 0.5))))
+```
+
+Against the exact formulas the hue is within 1.01 hue units (one unit is two degrees) for every gradient of magnitude 8 or more, 0.28 on average, and the magnitude is within 2.2.
+
+For the display the pair is turned into the 12 bit colour of the DVI Pmod, with six sectors of 30 hue units:
+
+```
+sector = floor(H / 30)      f = H mod 30
+q = floor(V * (30 - f) / 30)     t = floor(V * f / 30)        x / 30 is (x * 8739) >> 18
+(R, G, B) = (V, t, 0) (q, V, 0) (0, V, t) (0, q, V) (t, 0, V) (V, 0, q) for sector 0 to 5, top four bits of each
+```
+
+The checksum the board reports is `acc = rotate_left(acc, 1) xor (H * 256 + V)` over the pixels in raster order.
+
+### Layout
+
+Addresses, as the CPU sees them on both boards:
+
+```
+0x0000_0000   12,288 bytes of block RAM: firmware, data and stack
+0x0200_0000   IO registers, one word each:
+              0 UART data   1 UART status   2 microsecond timer   3 CRC-32 data   4 CRC-32 reset
+              5 board id    6 RAM size      7 clock frequency     8 LEDs          9 framebuffer write
+              10 external RAM size   11 framebuffer busy   12 SPI byte   13 SPI chip select
+              14 edge stage start and busy   15 edge checksum   16 edge gain and max
+0x4000_0000   64 KiB of SPRAM, iCEBreaker only
+```
+
+The iCEBreaker's SPRAM:
+
+```
+0x0000  16,384   the image it serves as id 200
+0x4000  16,384   the image it last decoded, served as id 201 and read by the edge stage
+0x8000   4,096   square root table, 2,048 entries of 16 bits
+0x9000   2,048   hue table
+0x9800     512   value table
+0xA000     512   H then V bytes of the tile last asked for, served as id 202 and 203
+```
+
+SPRAM cannot be initialised from the bitstream, so the relay writes the three tables once after power up.
+
+Pixel `(x, y)` of an image is byte `128 * y + x`, and pixel `(i, j)` of tile `n` is byte `128 * (16 * floor(n / 8) + j) + 16 * (n mod 8) + i`. The Cu keeps its image in SPI flash, where tile `n` is the 256 bytes at `0x100100 + 256 * n`, after the magic `T16IMG01` at `0x100000`.
+
+The HDMI frame is 640 by 480. Screen pixel `(sx, sy)` shows framebuffer pixel:
+
+```
+decoded image   48 <= sx < 304,  112 <= sy < 368     (floor((sx - 48) / 2),  floor((sy - 112) / 2))
+edge image     336 <= sx < 592,  112 <= sy < 368     (floor((sx - 336) / 2), floor((sy - 112) / 2))
+gray output  = min(15, floor((pixel + bayer4x4[sy mod 4][sx mod 4]) / 16)),  bayer values 0 to 15
+```
+
+## Lossless transfers and cross check
+
+`host/stage9_all.sh` runs every transfer at level 0 for each of the three sample images, with the image written to the Cu's flash first.
+
+| Step | Transfer | Result for all three images |
+| --- | --- | --- |
+| A | the iCEBreaker fetches the image from the Cu's flash and runs the edge stage | 64 of 64 tiles, bit exact. Edge checksum, strongest edge and gain equal to the model |
+| B | the Cu fetches back the image the iCEBreaker holds as decoded | 64 of 64 tiles, bit exact against the original |
+| C | the Cu fetches the H plane and the V plane from the iCEBreaker | 64 of 64 tiles each, bit exact against the model |
+| D | the Cu fetches the image from the iCEBreaker's store | 64 of 64 tiles, bit exact |
+
+That is 15 transfers and 960 tiles with no retransmission and no CRC mismatch. An image takes 2.3 to 2.7 seconds.
+
+| Image | Bits per pixel, lossless | Strongest edge | Gain | Edge checksum |
+| --- | --- | --- | --- | --- |
+| camera | 5.27 | 973 | 2151 | c3e26efd |
+| chelsea | 5.99 | 493 | 4246 | 96c6437d |
+| brick | 5.95 | 423 | 4948 | 003f1dba |
+
+`host/crosscheck.sh` then checks the saved images with tools that share no code with the relay. `cmp` and `shasum` find every received image identical to its original, and both planes identical to the model. ffmpeg reports an infinite PSNR and an SSIM of 1.000000 for all fifteen. OpenCV, computing Sobel, the arctangent and the sigmoid in floating point, agrees with the board's hue within 0.97 hue units on every edge pixel (0.29 on average, and the same rounded value on 83 to 85 percent of them) and with its value within 3.3 levels of 255.
 
 ## Building and running
 
@@ -116,7 +273,7 @@ python3 sim/run_sim.py       # both SoCs in Verilator with the real firmware
 ./build_bits.sh              # both bitstreams
 ./flash.sh                   # program and verify both boards
 python3 host/stage7.py       # sweeps and long run on the boards
-host/stage8_all.sh           # edge stage check on the boards with each sample image
+host/stage9_all.sh           # lossless transfers and the edge stage on the boards, then the cross check
 ```
 
 The test images in `images/` are CC0 samples from scikit-image, listed with their sources in `images/SOURCES.md`. The Cu's image is written to its flash at 1 MB with `host/make_flash_img.py` and openFPGALoader. Board serial numbers and tty paths are set in `flash.sh` and `host/boards.py`.
@@ -135,7 +292,7 @@ The test images in `images/` are CC0 samples from scikit-image, listed with thei
 
 ## Next steps
 
-The controller should carry its fitted time model from one image to the next so that it reaches the lossless level quickly on an easy link. The Haar transform should move into logic on both boards, which have spare cells and where the CPUs are the bottleneck. The edge stage could run on the Cu as well and return its result over the link. The Alchitry Io board on the Cu is not used yet and could show live status.
+The controller should carry its fitted time model from one image to the next so that it reaches the lossless level quickly on an easy link. The Haar transform should move into logic on both boards, which have spare cells and where the CPUs are the bottleneck. The rate and loss sweeps above were measured before the edge stage was added and should be repeated on this build. The Alchitry Io board on the Cu is not used yet and could show live status.
 
 ## Third party
 

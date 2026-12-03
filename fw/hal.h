@@ -14,8 +14,10 @@ uint8_t *hal_img_store(void);       // 16384 byte image store, or 0 when the boa
 int hal_flash_tile(uint32_t n, uint8_t *pix);    // tile n of the image in SPI flash, 1 if present (pix may be 0 to probe)
 void hal_fb_tile(int idx, const uint8_t *pix);   // show a decoded tile (no-op without a display)
 void hal_fb_px(uint32_t addr, uint8_t v);       // one framebuffer pixel, addr = y * 128 + x
-void hal_edges(void);                            // run the hardware HSV edge stage over the displayed image and wait
-uint32_t hal_edge_sum(void);                     // checksum of the edge image it produced
+uint8_t *hal_img_plane(uint32_t id);             // image served as id: the store, or for id 201 the image last decoded here
+void hal_edges(void);                            // run the hardware HSV edge stage over the decoded image and wait
+const uint8_t *hal_edge_tile(uint32_t n);        // H (256 bytes) then V (256 bytes) of tile n of that image, or 0
+void hal_edge_info(uint8_t *out8);               // checksum, then gain and max magnitude, of the last full run
 void hal_led(int v);
 uint32_t hal_overruns(void);
 #endif
