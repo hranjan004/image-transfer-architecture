@@ -9,6 +9,9 @@ def open_boards(log=None, latency=1):
     for p in (0, 1):
         try: r.ctrl(p, b'X', timeout=1.0)
         except TimeoutError: pass
+    try:
+        import edge_model as em; r.load(1, em.SQRT_AT, em.tables_blob())      # edge stage tables, lost when the iCEBreaker loses power
+    except (TimeoutError, RuntimeError): pass
     return r, (lc, li)
 def show(tag, res, out=None):
     s = res['summary'] or {}

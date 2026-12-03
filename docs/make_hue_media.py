@@ -45,3 +45,33 @@ for p in ('photo2', 'photo1', 'photo3'):
     frames.append(F.convert('P', palette=Image.ADAPTIVE, colors=128))
 frames[0].save(OUT / 'hue_stage.gif', save_all=True, append_images=frames[1:], duration=1800, loop=0, optimize=True)
 print('rendered hdmi_frame.png hue_gallery.png hue_stage.gif')
+# 4. animation of the lossless loop, replayed from the per tile logs saved by host/capture_loop.py
+L = json.load(open(OUT / 'loop_sessions.json')); S = {s['name']: s for s in L['sessions']}
+ref = (ROOT / 'images' / f"{L['photo']}.gray").read_bytes(); hp, vp, _, _ = em.edge_hsv(ref)
+src = {'photo': gray(ref), 'H': gray(hp), 'colour': hsv(hp, vp)}
+TITLES = ('Cu: photo in SPI flash', 'iCEBreaker: decoded', 'iCEBreaker: edge stage', 'Cu: H and V fetched back')
+panel = [gray(ref), Image.new('RGB', (128, 128), (40, 40, 40)), Image.new('RGB', (128, 128), (40, 40, 40)), Image.new('RGB', (128, 128), (40, 40, 40))]
+frames = []; durs = []
+def shot(line1, line2, hold=70):
+    F = Image.new('RGB', (4 * 264 + 8, 340), BG); d = ImageDraw.Draw(F)
+    for k in range(4): F.paste(big(panel[k]), (8 + k * 264, 30)); d.text((8 + k * 264, 8), TITLES[k], fill=DIM, font=font(14))
+    d.text((8, 294), line1, fill=FG, font=font(16)); d.text((8, 316), line2, fill=DIM, font=font(13))
+    frames.append(F); durs.append(hold)
+def tile_box(n): x, y = (n & 7) * 16, (n >> 3) * 16; return (x, y, x + 16, y + 16)
+def play(sess, k, source, line1):
+    t = 0
+    for i, tl in enumerate(S[sess]['tiles']):
+        b = tile_box(tl['tile']); panel[k].paste(source.crop(b), b); t += tl['dt_us'] / 1000
+        if i % 2 == 1: shot(line1, f"tile {i + 1} of 64, lossless, {t:.0f} ms of requests so far")
+shot('The photo starts in the SPI flash of the Alchitry Cu', '', 900)
+play('photo', 1, src['photo'], '1. The iCEBreaker fetches it over HTTP, one tile per request')
+shot('1. The iCEBreaker fetches it over HTTP, one tile per request', f"64 of 64 tiles bit exact in {S['photo']['total_ms']:.0f} ms, {S['photo']['bpp']} bits per pixel", 900)
+panel[2] = src['colour'].copy()
+shot('2. Its edge stage computes hue and value for every pixel', f"checksum {L['edge_sum']} equal to the model, strongest edge {L['edge_max']}, gain {L['edge_gain']}", 1400)
+play('H', 3, src['H'], '3. The Cu fetches the H plane back from the iCEBreaker')
+play('V', 3, src['colour'], '4. The Cu fetches the V plane, which completes the colour image')
+shot('Every tile of every transfer arrived bit exact', f"photo {S['photo']['total_ms']:.0f} ms, H plane {S['H']['total_ms']:.0f} ms, V plane {S['V']['total_ms']:.0f} ms, checked with cmp, shasum, ffmpeg and OpenCV", 3500)
+pal = frames[-1].convert('P', palette=Image.ADAPTIVE, colors=128)          # one palette for every frame, so unchanged areas cost nothing
+frames = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+frames[0].save(OUT / 'lossless_loop.gif', save_all=True, append_images=frames[1:], duration=durs, loop=0, optimize=True)
+print('rendered lossless_loop.gif', len(frames), 'frames')

@@ -1,12 +1,25 @@
 # Image Transfer Architecture
 
-**Status: ongoing project.** The link, codec and both boards work end to end and every transferred tile is verified bit exact. The rate controller is still being tuned, and a hardware transform is planned.
+**Status: ongoing project.** Two different FPGA boards, each running a small RISC-V computer, fetch images from each other over HTTP and get every pixel across intact. The rate controller is still being tuned, and a hardware transform is planned.
 
-Two different FPGA boards each run a small RISC-V computer. One asks the other for an image over HTTP, one 16 by 16 tile at a time, and chooses the quality of every tile so that the whole image arrives before a deadline. A relay on the host computer carries the bytes between the boards, can degrade the link on purpose, and checks every result independently.
+![The lossless loop between the two boards](docs/media/lossless_loop.gif)
+
+| What was measured on the two boards | Result |
+| --- | --- |
+| Lossless transfers in both directions, three images | 15 transfers, 960 tiles, every tile bit exact, no retransmissions |
+| The same images checked with cmp, shasum, ffmpeg and OpenCV | identical files, PSNR infinite, SSIM 1.000000 |
+| Link capped at 4,000 bytes per second, 4 second deadline | the controller delivers 64 of 64 tiles, a fixed lossless setting delivers 39 to 46 |
+| One frame in five dropped, 6 second deadline | every tile still arrives, in both directions |
+| 60 images in a row while the link keeps changing | 3,840 of 3,840 tiles before the deadline |
+| All tiles decoded on hardware in these runs | 8,214, none different from the host reference |
+| Hue of every edge, computed in logic from tables | within 0.97 hue units of OpenCV's floating point result |
+| Size | 4,041 logic cells on the iCEBreaker, 2,670 on the Cu, one 9 kB firmware for both |
+
+An Alchitry Cu and an iCEBreaker each run the same PicoRV32 system and the same firmware. One asks the other for an image, one 16 by 16 tile per HTTP request, and chooses the quality of every tile so that the whole image arrives before a deadline. The iCEBreaker then computes the hue and strength of every edge in hardware, shows it on HDMI, and serves it back. A relay on the host computer carries the bytes between the boards, can degrade the link on purpose, and checks every result independently.
 
 ![A transfer on a clean link](docs/media/transfer_clean.gif) ![A transfer with the link capped at 6,000 bytes per second](docs/media/transfer_6000.gif)
 
-The animations replay real sessions recorded on the boards. The iCEBreaker is the client and fetches the photograph stored in the Cu's SPI flash. The strip under the picture shows the quality level the controller chose for each tile, from green (lossless) to red (coarsest). All images in this repository are pixel reconstructions from logged data and the reference codec. None is a camera photo.
+The animations replay real sessions recorded on the boards with the current build. In the first one the photograph in the Cu's SPI flash goes to the iCEBreaker, whose edge stage runs on it, and the Cu fetches the result back. In the two smaller ones the strip under the picture shows the quality level the controller chose for each tile, from green (lossless) to red (coarsest). All images in this repository are pixel reconstructions from logged data and the reference codec. None is a camera photo.
 
 ## The system
 
@@ -52,19 +65,19 @@ Before each tile the client divides the time left by the tiles left, predicts ho
 | Link cap | Direction | Adaptive | Fixed level 0 | Fixed level 2 | Fixed level 4 |
 | --- | --- | --- | --- | --- | --- |
 | none | Cu fetches | 64 tiles, 50.7 dB | 64, lossless | 64, 40.2 dB | 64, 25.2 dB |
-| none | iCEBreaker fetches | 64, 38.2 dB | 64, lossless | 64, 38.7 dB | 64, 28.5 dB |
+| none | iCEBreaker fetches | 64, 37.3 dB | 64, lossless | 64, 38.7 dB | 64, 28.5 dB |
 | 12,000 B/s | Cu fetches | 64, 30.1 dB | 64, lossless | 64, 40.2 dB | 64, 25.2 dB |
 | 12,000 B/s | iCEBreaker fetches | 64, 35.7 dB | 64, lossless | 64, 38.7 dB | 64, 28.5 dB |
 | 8,000 B/s | Cu fetches | 64, 29.1 dB | 64, lossless | 64, 40.2 dB | 64, 25.2 dB |
-| 8,000 B/s | iCEBreaker fetches | 64, 33.9 dB | 59, 30.9 dB | 64, 38.7 dB | 64, 28.5 dB |
+| 8,000 B/s | iCEBreaker fetches | 64, 34.1 dB | 59, 30.9 dB | 64, 38.7 dB | 64, 28.5 dB |
 | 6,000 B/s | Cu fetches | 64, 27.9 dB | 58, 26.9 dB | 64, 40.2 dB | 64, 25.2 dB |
 | 6,000 B/s | iCEBreaker fetches | 64, 31.3 dB | 51, 25.3 dB | 64, 38.7 dB | 64, 28.5 dB |
-| 4,000 B/s | Cu fetches | 64, 25.9 dB | 46, 18.9 dB | 28, 14.3 dB | 64, 25.2 dB |
+| 4,000 B/s | Cu fetches | 64, 26.4 dB | 46, 18.9 dB | 27, 14.1 dB | 64, 25.2 dB |
 | 4,000 B/s | iCEBreaker fetches | 64, 28.9 dB | 39, 23.3 dB | 55, 28.8 dB | 64, 28.5 dB |
 
-These are measurements on the two boards with a 4 second deadline. The Cu fetches the camera image from the iCEBreaker, and the iCEBreaker fetches the Chelsea image from the Cu. Each cell is tiles shown out of 64, then PSNR, with missing tiles scored as gray. The chart above shows the Cu fetching. The controller delivered the full image in every one of these runs, where fixed levels lose tiles on the tighter links. It does not yet match the best fixed level on easier links, which is the open tuning problem.
+These are measurements on the two boards with the current build and a 4 second deadline. The Cu fetches the camera image from the iCEBreaker, and the iCEBreaker fetches the Chelsea image from the Cu. Each cell is tiles shown out of 64, then PSNR, with missing tiles scored as gray. The chart above shows the Cu fetching. The controller delivered the full image in every one of these runs, where fixed levels lose tiles on the tighter links. It does not yet match the best fixed level on easier links, which is the open tuning problem.
 
-In a run of 60 images with the link changing every four images and the two boards swapping roles, all 3,840 tiles arrived before the deadline. Across the 115 sessions of this measurement set the boards decoded 7,255 tiles and every one matched the host reference. With 20% of frames dropped and a 6 second deadline, both directions still delivered every tile.
+In a run of 60 images with the link changing every four images and the two boards swapping roles, all 3,840 tiles arrived before the deadline. Across the 115 sessions of this measurement set the boards decoded 7,254 tiles and every one matched the host reference. With 20% of frames dropped and a 6 second deadline, both directions still delivered every tile.
 
 ## Where the time goes
 
@@ -73,7 +86,7 @@ In a run of 60 images with the link changing every four images and the two board
 | Cu, served by the 12 MHz iCEBreaker | 23 to 31 ms | 0.3 to 5 ms | 10 to 14 ms |
 | iCEBreaker, served by the 25 MHz Cu | 13 to 17 ms | 0.2 to 3 ms | 20 to 28 ms |
 
-The processors are the bottleneck, not the link. A full image takes 2.1 to 2.8 seconds.
+The processors are the bottleneck, not the link. A full image takes 2.1 to 2.9 seconds on a clean link.
 
 ## HDMI output
 
@@ -273,6 +286,7 @@ python3 sim/run_sim.py       # both SoCs in Verilator with the real firmware
 ./build_bits.sh              # both bitstreams
 ./flash.sh                   # program and verify both boards
 python3 host/stage7.py       # sweeps and long run on the boards
+python3 host/capture_media.py && python3 host/capture_loop.py   # sessions replayed by the animations
 host/stage9_all.sh           # lossless transfers and the edge stage on the boards, then the cross check
 ```
 
@@ -292,7 +306,7 @@ The test images in `images/` are CC0 samples from scikit-image, listed with thei
 
 ## Next steps
 
-The controller should carry its fitted time model from one image to the next so that it reaches the lossless level quickly on an easy link. The Haar transform should move into logic on both boards, which have spare cells and where the CPUs are the bottleneck. The rate and loss sweeps above were measured before the edge stage was added and should be repeated on this build. The Alchitry Io board on the Cu is not used yet and could show live status.
+The controller should carry its fitted time model from one image to the next so that it reaches the lossless level quickly on an easy link. The Haar transform should move into logic on both boards, which have spare cells and where the CPUs are the bottleneck. The Alchitry Io board on the Cu is not used yet and could show live status.
 
 ## Third party
 
